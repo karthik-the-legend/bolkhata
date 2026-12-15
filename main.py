@@ -20,7 +20,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
-from openai import OpenAI
+from openai import OpenAI, RateLimitError
 from pydantic import BaseModel
 
 import tools
@@ -29,13 +29,19 @@ load_dotenv()
 HERE = Path(__file__).parent
 
 # Any OpenAI-compatible endpoint works. Default: Groq free tier (fast, supports tool calls).
+# max_retries=0: on a rate limit we switch model ourselves instead of the SDK waiting silently (dead air).
 llm = OpenAI(api_key=os.getenv("LLM_API_KEY", "missing"),
-             base_url=os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1"))
-MODEL = os.getenv("LLM_MODEL", "llama-3.3-70b-versatile")
+             base_url=os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1"), max_retries=0, timeout=20)
+# Groq free tier: EACH model gets 100 requests/day and 8k tokens/minute. Listing several models
+# (comma-separated) means when one hits its limit the next one answers, instead of the bot going silent.
+MODELS = [m.strip() for m in os.getenv(
+    "LLM_MODEL", "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b").split(",") if m.strip()]
+# gpt-oss is a reasoning model: "low" keeps replies ~1 s (only sent to gpt-oss models).
+REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "low")
 TTS_VOICE = os.getenv("TTS_VOICE", "en-IN-NeerjaNeural")  # Indian-English voice reads Roman Hinglish best
 SYSTEM_PROMPT = (HERE / "system_prompt.md").read_text(encoding="utf-8")
 
-MAX_HISTORY = 24          # messages kept per session (keeps the prompt short = low latency)
+MAX_HISTORY = 14          # messages resent per turn: Groq free tier is 8k tokens/minute, so keep this small
 MAX_TOOL_ROUNDS = 4       # safety stop for tool-call loops
 sessions: dict[str, list[dict]] = {}
 
@@ -78,27 +84,55 @@ def confirmation_problem(history: list[dict], amount: float) -> str | None:
 
 # ------------------------------------------------------------- agent loop
 
+def complete(messages: list[dict]):
+    """One LLM call; on a rate limit, fall through to the next model in MODELS."""
+    for model in MODELS:
+        extra = {"reasoning_effort": REASONING_EFFORT} if REASONING_EFFORT and "gpt-oss" in model else {}
+        try:
+            resp = llm.chat.completions.create(
+                model=model, messages=messages, tools=tools.TOOL_SCHEMAS, temperature=0.2,
+                max_tokens=1024,  # includes hidden reasoning tokens; 200 cut replies off mid-sentence
+                **extra)
+            return resp.choices[0].message
+        except RateLimitError as e:
+            print(f"{model} rate-limited, trying next model")
+            last = e
+    raise last
+
+
+def clean_reply(text: str) -> str:
+    """Reasoning models occasionally repeat a sentence; never speak the same sentence twice."""
+    seen, out = set(), []
+    for s in re.split(r"(?<=[.?!])\s+|\.{3,}|\n+", text.strip()):
+        s = s.strip()
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return " ".join(out)
+
+
+def trimmed(history: list[dict]) -> list[dict]:
+    """Last MAX_HISTORY messages, cut at a user message so no tool result loses its tool call."""
+    recent = history[-MAX_HISTORY:]
+    first_user = next((i for i, m in enumerate(recent) if m["role"] == "user"), 0)
+    return recent[first_user:]
+
+
 def run_agent(session_id: str, user_text: str) -> tuple[str, list[dict]]:
     history = sessions.setdefault(session_id, [])
     history.append({"role": "user", "content": user_text})
     actions = []  # tool calls that happened this turn, shown in the UI
 
     for _ in range(MAX_TOOL_ROUNDS):
-        resp = llm.chat.completions.create(
-            model=MODEL,
-            messages=[{"role": "system", "content": SYSTEM_PROMPT}] + history[-MAX_HISTORY:],
-            tools=tools.TOOL_SCHEMAS,
-            temperature=0.2,
-            max_tokens=200,
-        )
-        msg = resp.choices[0].message
+        msg = complete([{"role": "system", "content": SYSTEM_PROMPT}] + trimmed(history))
         if not msg.tool_calls:
-            reply = (msg.content or "").strip() or "Sorry, phir se boliye?"
+            reply = clean_reply(msg.content or "") or "Sorry, phir se boliye?"
             history.append({"role": "assistant", "content": reply})
             return reply, actions
 
         history.append({"role": "assistant", "content": msg.content or "",
                         "tool_calls": [tc.model_dump() for tc in msg.tool_calls]})
+        says = []
         for tc in msg.tool_calls:
             name = tc.function.name
             try:
@@ -118,6 +152,14 @@ def run_agent(session_id: str, user_text: str) -> tuple[str, list[dict]]:
                     result = {"status": "error", "message": str(e)}
             actions.append({"tool": name, "args": args, "result": result})
             history.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)})
+            says.append(tools.spoken_reply(name, result))
+
+        # Every tool succeeded -> speak the fixed sentence(s), no second LLM call.
+        # Anything else (blocked, unclear name, error) -> loop: the LLM asks the user.
+        if all(says):
+            reply = " ".join(says)
+            history.append({"role": "assistant", "content": reply})
+            return reply, actions
 
     reply = "Kuch gadbad ho gayi, ek baar phir boliye."
     history.append({"role": "assistant", "content": reply})
@@ -144,8 +186,16 @@ def chat(body: ChatIn):
         reply, actions = run_agent(body.session_id, text)
     except Exception as e:  # LLM down / rate-limited: say so out loud instead of hanging
         print("LLM error:", repr(e))
-        sessions.get(body.session_id, []).pop()  # drop the unanswered user turn
-        reply, actions = "Server se jawab nahi aaya, ek second baad phir boliye.", []
+        history = sessions.get(body.session_id, [])
+        while history and history[-1]["role"] != "user":  # drop this half-finished turn
+            history.pop()
+        if history:
+            history.pop()
+        if isinstance(e, RateLimitError):
+            reply = "Free limit poori ho gayi, bas 20-30 second ruk ke phir boliye."
+        else:
+            reply = "Server se jawab nahi aaya, ek second baad phir boliye."
+        actions = []
     return {"reply": reply, "actions": actions, "ledger": tools.ledger_snapshot()}
 
 

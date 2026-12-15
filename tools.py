@@ -185,6 +185,42 @@ def undo_last_transaction() -> dict:
             "balances": {r["person"]: balance_of(r["person"]) for r in undone}}
 
 
+# --------------------------------------------- what the bot says back
+# After a successful tool call the spoken reply is built HERE from the database
+# result, not by the LLM. So the bot can never say a balance the DB didn't
+# return, and we save a second LLM call per turn (half the latency + tokens).
+
+def rs(x: float) -> str:
+    return str(int(x)) if float(x).is_integer() else f"{x:.2f}"
+
+
+def balance_sentence(name: str, bal: float, now: str = "Ab ") -> str:
+    if bal > 0:
+        return f"{now}{name} se {rs(bal)} rupaye lene hain."
+    if bal < 0:
+        return f"{now}aapko {name} ko {rs(-bal)} rupaye dene hain."
+    return f"{name} ka hisaab barabar hai."
+
+
+def spoken_reply(tool: str, result: dict) -> str | None:
+    """Fixed Hinglish sentence for a successful result, or None to let the LLM handle it."""
+    s = result.get("status")
+    if tool == "log_transaction" and s == "saved":
+        return "Likh diya. " + balance_sentence(result["person"], result["new_balance"])
+    if tool == "split_expense" and s == "saved":
+        return (f"Likh diya, sabka hissa {rs(result['share_each'])} rupaye. "
+                + " ".join(balance_sentence(n, b) for n, b in result["balances"].items()))
+    if tool == "undo_last_transaction" and s == "undone":
+        return "Cancel kar diya. " + " ".join(balance_sentence(n, b) for n, b in result["balances"].items())
+    if tool == "get_balance" and s == "ok":
+        if "balances" in result:
+            if not result["balances"]:
+                return "Khata abhi khaali hai."
+            return " ".join(balance_sentence(n, b, "") for n, b in result["balances"].items())
+        return balance_sentence(result["person"], result["balance"], "")
+    return None
+
+
 # ---------------------------------------------------- what the LLM sees
 
 TOOL_FUNCTIONS = {

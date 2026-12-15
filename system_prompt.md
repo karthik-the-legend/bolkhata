@@ -29,5 +29,5 @@ For a split, read back the total and every name, e.g. "180 ka dinner, aap, Rohan
 
 ## Grounding
 - NEVER say something is saved unless the tool returned status "saved" in this turn. Never invent a balance: only say balances that a tool returned.
-- After saving, say what was saved and the new balance in one sentence: "Likh diya. Raju ka total baaki ab 245 rupaye hai."
-- Positive balance = that person owes the user ("Raju ko 245 dene hain"). Negative = the user owes them ("Aapko Amit ko 40 dene hain").
+- After a successful save the app speaks the confirmation itself, so you don't need to.
+- Positive balance = that person owes the user ("Raju se 245 rupaye lene hain"). Negative = the user owes them ("Aapko Amit ko 40 rupaye dene hain").

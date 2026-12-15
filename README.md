@@ -30,7 +30,7 @@ To let a friend try it on their phone: `cloudflared tunnel --url http://localhos
 | Piece | Choice | Why |
 |---|---|---|
 | Speech-to-text | Browser Web Speech API (`en-IN` or `hi-IN`) | Free, no key, streams words while you talk, `en-IN` returns Hinglish in Roman script with digits ("180"). |
-| Brain + tools | Groq `llama-3.3-70b-versatile` via the OpenAI SDK | Free tier, ~300-600 ms per turn, reliable function calling. Any OpenAI-compatible endpoint works by changing `.env`. |
+| Brain + tools | Groq `openai/gpt-oss-120b` (falls back to `gpt-oss-20b`, then `qwen3.8-27b`) via the OpenAI SDK | Free tier, ~1 s per turn, reliable function calling. Any OpenAI-compatible endpoint works by changing `.env`. |
 | Text-to-speech | `edge-tts` (`en-IN-NeerjaNeural`), fallback to the browser voice | Free neural Indian voice that reads Roman Hinglish naturally. |
 | Backend | FastAPI + SQLite, one process | Nothing to deploy or configure. |
 
@@ -44,8 +44,8 @@ To let a friend try it on their phone: `cloudflared tunnel --url http://localhos
 
 | File | What it is |
 |---|---|
-| `main.py` | FastAPI routes, the agent loop (LLM -> tool calls -> LLM), and the **confirmation guard** |
-| `tools.py` | The 4 tools (`log_transaction`, `split_expense`, `get_balance`, `undo_last_transaction`), their JSON schemas, SQLite, name matching |
+| `main.py` | FastAPI routes, the agent loop (LLM -> tool call -> spoken reply), model fallback, and the **confirmation guard** |
+| `tools.py` | The 4 tools (`log_transaction`, `split_expense`, `get_balance`, `undo_last_transaction`), their JSON schemas, SQLite, name matching, and the fixed sentences spoken after a successful tool call |
 | `system_prompt.md` | The agent's prompt (loaded at startup, edit and restart) |
 | `static/index.html` | The whole UI: mic loop, chat, live ledger table |
 
@@ -75,11 +75,30 @@ Cost: genuinely different similar names (Karan / Kiran) need one extra "naya naa
 
 Also: if the LLM is down or rate-limited, the bot *says* so instead of hanging; if Edge TTS fails, it falls back to the browser voice.
 
+**4. The bot claiming something it didn't do.**
+After a successful tool call, the spoken reply ("Likh diya. Ab Raju se 65 rupaye lene hain.") is built by code from the
+database result (`tools.py::spoken_reply`), not written by the LLM. The LLM only talks when it has to ask something.
+So a balance the bot says out loud always came from SQLite.
+
+## Failure log (from my own testing, before the friend test)
+
+| What broke | Why | Fix |
+|---|---|---|
+| Every reply was "Server se jawab nahi aaya" | Groq had retired the model I picked (`llama-3.3-70b-versatile`, 404) | Switched to `openai/gpt-oss-120b` |
+| Replies came back empty or cut mid-sentence ("180 ka dinner, aap, Rohan aur Amit mein,") | gpt-oss is a reasoning model; its hidden thinking used up my 200-token limit | `reasoning_effort=low`, `max_tokens=1024` |
+| Turns took 16-37 s | Free tier = 8,000 tokens/minute; each turn sent the prompt twice; the SDK silently waited and retried | Spoken reply built in code after a save (1 LLM call instead of 2), shorter history, no silent retries |
+| The model's reasoning was spoken aloud ("Likh diya. Rhis? User wants balance? Actually...") | Leak in the second LLM call after a tool result | Same fix: that second call no longer happens on success |
+| A reply repeated itself ("...sahi hai?...Raju ke khate mein 17 rupaye, sahi hai?") | Reasoning-model glitch | `clean_reply` drops repeated sentences |
+| Free key allows only **100 requests/day per model** | Groq free-tier limit; my tests used 62 in an hour | Fallback chain over 3 models (each has its own quota) |
+| The model tried to save a split before asking | Prompt rules are not guarantees | The code guard blocked it (`not_saved`); the model then asked "sahi hai?" |
+
 ## Known limitations (honest list)
+
+- After a name clarification ("Amit ya Ameet?" -> "Amit"), the guard makes the bot read the amount back once more, because the clarifying question didn't contain the amount. One extra "haan", but safe.
+- Free-tier quota: roughly 100-150 spoken turns a day across the 3 models. Enough for a demo, not for a real shop.
 
 - Voice only works in Chrome / Edge (Web Speech API). Firefox gets the type box. Chrome sends the audio to Google for recognition.
 - The ledger and conversation are not per-user: anyone with the link writes to the same khata.
-- Groq free tier has per-minute limits; a few people testing at once can hit them.
 - Edge TTS is an unofficial endpoint; first reply can take ~1-2 s of audio generation.
 - Only "I paid" splits. "Rohan paid for all three of us" has to be logged as a `received` entry.
 
@@ -89,4 +108,4 @@ Also: if the LLM is down or rate-limited, the bot *says* so instead of hanging; 
 - **What broke and what I did:** _..._
 - **What the other person said / did:** _..._
 - **Next week:** WhatsApp "aapka 245 baaki hai" reminders with a one-tap UPI link; per-shop login; streaming TTS for faster replies; a 50-sentence Hinglish test set run on every prompt change.
-- **Tools / AI used:** Claude Code (pair-programming), Groq Llama 3.3 70B, Web Speech API, Microsoft Edge TTS, FastAPI, SQLite.
+- **Tools / AI used:** Claude Code (pair-programming), Groq (gpt-oss-120b / gpt-oss-20b / Qwen), Web Speech API, Microsoft Edge TTS, FastAPI, SQLite.
