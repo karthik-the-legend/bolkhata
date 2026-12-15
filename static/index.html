@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BolKhata - bol ke hisaab</title>
+<style>
+  :root { --paper:#faf6ec; --ink:#1f2a37; --muted:#6b7280; --line:#e6dcc4; --accent:#c2410c;
+          --green:#15803d; --red:#b91c1c; --card:#fffdf7; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background:var(--paper); color:var(--ink); }
+  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:12px; }
+  header h1 { margin:0; font-size:22px; } header h1 span { color:var(--accent); }
+  header p { margin:0; color:var(--muted); font-size:14px; }
+  main { display:grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, 1.1fr); gap:20px; padding:20px 24px;
+         max-width:1200px; margin:0 auto; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; }
+
+  /* --- voice side --- */
+  .mic-wrap { display:flex; flex-direction:column; align-items:center; gap:10px; padding:8px 0 16px; }
+  #mic { width:112px; height:112px; border-radius:50%; border:none; cursor:pointer; font-size:40px;
+         background:var(--ink); color:white; transition: transform .15s, background .2s; }
+  #mic:hover { transform: scale(1.04); }
+  #mic.listening { background:var(--accent); animation: pulse 1.4s infinite; }
+  #mic.thinking  { background:#6b7280; }
+  #mic.speaking  { background:var(--green); }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(194,65,12,.45)} 70%{box-shadow:0 0 0 22px rgba(194,65,12,0)} 100%{box-shadow:0 0 0 0 rgba(194,65,12,0)} }
+  #status { font-size:15px; color:var(--muted); min-height:20px; text-align:center; }
+  #interim { font-style:italic; color:var(--muted); min-height:20px; text-align:center; font-size:15px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  select, input, button.small { font:inherit; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:white; }
+  button.small { cursor:pointer; }
+  #chat { margin-top:14px; max-height:46vh; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
+  .msg { padding:9px 12px; border-radius:12px; max-width:88%; line-height:1.4; font-size:15px; }
+  .user { align-self:flex-end; background:#e8eefc; }
+  .bot  { align-self:flex-start; background:#f3ead4; }
+  .act  { align-self:flex-start; font-size:12px; color:var(--muted); font-family: ui-monospace, Consolas, monospace; }
+  .act.saved { color:var(--green); } .act.blocked { color:var(--accent); }
+  .hint { font-size:13px; color:var(--muted); margin-top:12px; line-height:1.5; }
+
+  /* --- ledger side --- */
+  h2 { margin:0 0 10px; font-size:17px; }
+  #balances { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }
+  .bal { border:1px solid var(--line); border-radius:10px; padding:8px 12px; min-width:110px; background:white; }
+  .bal b { display:block; font-size:14px; } .bal span { font-size:18px; font-weight:600; }
+  .pos { color:var(--green); } .neg { color:var(--red); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:7px 6px; border-bottom:1px dashed var(--line); }
+  th { color:var(--muted); font-weight:500; font-size:12px; text-transform:uppercase; }
+  td.amt { text-align:right; font-variant-numeric: tabular-nums; font-weight:600; }
+  tr.flash { animation: flash 2.2s ease-out; }
+  @keyframes flash { from { background:#fde68a; } to { background:transparent; } }
+  .empty { color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bol<span>Khata</span></h1>
+  <p>Bol ke hisaab likhwao - udhaar, split, balance. Hinglish chalega.</p>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="mic-wrap">
+      <button id="mic" title="Start / stop conversation">🎙️</button>
+      <div id="status">Mic dabao aur bolo</div>
+      <div id="interim"></div>
+    </div>
+    <div class="row">
+      <select id="lang" title="Speech recognition language">
+        <option value="en-IN">Hinglish (Roman) - en-IN</option>
+        <option value="hi-IN">Hindi (Devanagari) - hi-IN</option>
+      </select>
+      <button class="small" id="reset">New conversation</button>
+    </div>
+    <form id="typeForm" class="row" style="margin-top:8px">
+      <input id="typeBox" placeholder="Ya type karo (noisy jagah ke liye)..." style="flex:1">
+      <button class="small">Send</button>
+    </form>
+    <div id="chat"></div>
+    <div class="hint">
+      Try: <i>"Raju ke khate mein 65 rupaye chai-samosa likh do"</i> ·
+      <i>"Rohan aur Amit ke saath 180 ka dinner split kar do"</i> ·
+      <i>"Amit ne 40 wapas diye"</i> · <i>"Sabka hisaab batao"</i> · <i>"Last wala cancel karo"</i><br>
+      Bot bolte waqt beech mein kuch kehna ho to mic dabao.
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Balances <small style="color:var(--muted);font-weight:400">(+ unhe dena hai · − aapko dena hai)</small></h2>
+    <div id="balances"></div>
+    <h2>Recent entries</h2>
+    <table>
+      <thead><tr><th>#</th><th>Person</th><th>Note</th><th>Time</th><th style="text-align:right">₹</th></tr></thead>
+      <tbody id="entries"></tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+// ---------------------------------------------------------------- state
+const sessionId = crypto.randomUUID();
+const $ = (id) => document.getElementById(id);
+let mode = "idle";          // idle | listening | thinking | speaking
+let conversationOn = false; // after a reply, automatically listen again
+let finalText = "";
+let silenceTimer = null;
+let audio = null;
+let seenIds = new Set();
+const SILENCE_MS = 1500;    // wait this long after the last word before sending (people pause mid-sentence)
+
+// ------------------------------------------------------ speech-to-text
+// Browser Web Speech API: free, no key, streams words as you speak (Chrome / Edge).
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+if (!SR) {
+  $("status").textContent = "Is browser mein voice nahi chalega - Chrome ya Edge kholo. Type kar sakte ho.";
+} else {
+  rec = new SR();
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) finalText += e.results[i][0].transcript + " ";
+      else interim += e.results[i][0].transcript;
+    }
+    $("interim").textContent = (finalText + interim).trim();
+    clearTimeout(silenceTimer);                       // user still talking: keep waiting
+    silenceTimer = setTimeout(sendHeard, SILENCE_MS);
+  };
+  rec.onerror = (e) => {
+    if (e.error === "not-allowed") { setMode("idle"); conversationOn = false;
+      $("status").textContent = "Mic permission chahiye (address bar mein mic icon)."; }
+  };
+  // Chrome ends recognition on its own after a while; restart if we still want to listen.
+  rec.onend = () => { if (mode === "listening") try { rec.start(); } catch (_) {} };
+}
+
+function startListening() {
+  if (!rec) return;
+  finalText = ""; $("interim").textContent = "";
+  rec.lang = $("lang").value;
+  setMode("listening");
+  try { rec.start(); } catch (_) {}   // already started -> ignore
+}
+
+function stopListening() {
+  clearTimeout(silenceTimer);
+  if (rec) rec.stop();
+}
+
+function sendHeard() {
+  const text = $("interim").textContent.trim();   // final words + any still-interim tail
+  // Fan noise / a cough often gives 1-2 junk characters: ignore those instead of sending.
+  if (text.replace(/\s/g, "").length < 2) { finalText = ""; return; }
+  stopListening();
+  sendText(text);
+}
+
+// ------------------------------------------------------------ agent turn
+async function sendText(text) {
+  addMsg(text, "user");
+  setMode("thinking");
+  $("interim").textContent = "";
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify({ session_id: sessionId, text }) });
+    const data = await r.json();
+    data.actions.forEach(showAction);
+    renderLedger(data.ledger);
+    addMsg(data.reply, "bot");
+    await speak(data.reply);
+  } catch (err) {
+    addMsg("Network problem - server chal raha hai?", "bot");
+  }
+  if (conversationOn) startListening(); else setMode("idle");
+}
+
+function showAction(a) {
+  const s = a.result.status;
+  const cls = s === "saved" || s === "undone" ? "saved" : (s === "not_saved" || s === "name_unclear" ? "blocked" : "");
+  const icon = cls === "saved" ? "✓" : cls === "blocked" ? "⏸" : "·";
+  addMsg(`${icon} ${a.tool}(${JSON.stringify(a.args)}) → ${s}`, "act " + cls);
+}
+
+// ---------------------------------------------------------- text-to-speech
+async function speak(text) {
+  setMode("speaking");
+  try {
+    const r = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ text }) });
+    if (!r.ok) throw new Error("tts failed");
+    const blob = await r.blob();
+    if (blob.size < 100) throw new Error("empty audio");
+    audio = new Audio(URL.createObjectURL(blob));
+    await new Promise((resolve) => { audio.onended = resolve; audio.onerror = resolve; audio.onpause = resolve; audio.play().catch(resolve); });
+  } catch (_) {
+    // Edge TTS is an unofficial free endpoint; if it fails, use the browser's own voice.
+    await new Promise((resolve) => {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "en-IN"; u.onend = resolve; u.onerror = resolve;
+      speechSynthesis.speak(u);
+    });
+  }
+  audio = null;
+}
+
+function stopSpeaking() {
+  if (audio) audio.pause();
+  speechSynthesis.cancel();
+}
+
+// --------------------------------------------------------------- UI glue
+$("mic").onclick = () => {
+  if (mode === "speaking") { stopSpeaking(); conversationOn = true; return; }  // barge-in: cut the bot, listen
+  if (mode === "thinking") return;
+  if (mode === "listening") { conversationOn = false; stopListening(); setMode("idle"); return; }
+  conversationOn = true; startListening();
+};
+
+$("typeForm").onsubmit = (e) => {
+  e.preventDefault();
+  const t = $("typeBox").value.trim();
+  if (!t || mode === "thinking") return;
+  $("typeBox").value = "";
+  if (mode === "listening") stopListening();
+  sendText(t);
+};
+
+$("reset").onclick = async () => {
+  await fetch("/api/reset", { method: "POST", headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ session_id: sessionId, text: "-" }) });
+  $("chat").innerHTML = "";
+  addMsg("Nayi baat-cheet shuru. Khata wahi hai.", "act");
+};
+
+function setMode(m) {
+  mode = m;
+  $("mic").className = m;
+  $("status").textContent = { idle: "Mic dabao aur bolo", listening: "Sun raha hoon... (ruk ke bhi bol sakte ho)",
+                              thinking: "Soch raha hoon...", speaking: "Bol raha hoon - beech mein bolna ho to mic dabao" }[m];
+}
+
+function addMsg(text, cls) {
+  const d = document.createElement("div");
+  d.className = "msg " + cls;
+  d.textContent = text;
+  $("chat").appendChild(d);
+  $("chat").scrollTop = $("chat").scrollHeight;
+}
+
+// ----------------------------------------------------------- live ledger
+function renderLedger(l) {
+  const names = Object.keys(l.balances);
+  $("balances").innerHTML = names.length ? "" : '<div class="empty">Abhi khata khaali hai.</div>';
+  for (const n of names) {
+    const v = l.balances[n];
+    const d = document.createElement("div");
+    d.className = "bal";
+    d.innerHTML = `<b></b><span class="${v >= 0 ? "pos" : "neg"}">${v >= 0 ? "+" : "−"}₹${Math.abs(v)}</span>`;
+    d.querySelector("b").textContent = n;
+    $("balances").appendChild(d);
+  }
+  const tb = $("entries");
+  tb.innerHTML = "";
+  for (const e of l.entries) {
+    const tr = document.createElement("tr");
+    if (seenIds.size && !seenIds.has(e.id)) tr.className = "flash";   // highlight rows the voice just added
+    const time = new Date(e.created_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    tr.innerHTML = `<td>${e.batch}</td><td></td><td></td><td>${time}</td>
+                    <td class="amt ${e.amount >= 0 ? "pos" : "neg"}">${e.amount >= 0 ? "+" : "−"}${Math.abs(e.amount)}</td>`;
+    tr.children[1].textContent = e.person;
+    tr.children[2].textContent = e.note;
+    tb.appendChild(tr);
+  }
+  if (!l.entries.length) tb.innerHTML = '<tr><td colspan="5" class="empty">Koi entry nahi.</td></tr>';
+  seenIds = new Set(l.entries.map((e) => e.id));
+  if (!seenIds.size) seenIds.add(-1);
+}
+
+async function refreshLedger() { renderLedger(await (await fetch("/api/ledger")).json()); }
+refreshLedger();
+setInterval(() => { if (mode !== "thinking") refreshLedger(); }, 4000);  // second phone/laptop stays in sync
+</script>
+</body>
+</html>
